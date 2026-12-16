@@ -22,10 +22,13 @@ function bmr = calculateModelBMR(model, varargin)
 %    heartATP:   minimum heart ATP hydrolysis, mmol/day (default 1000)
 %    kJperATP:   energy per mol ATP hydrolysed (default 64 [2])
 %    timeLimit:  solver time limit, s (default 1800)
+%    summary:    true to return the reactions that consume ATP (default false)
 %
 % OUTPUT:
 %    bmr:        structure with fields kcal (BMR, kcal/day), atp (ATP consumed,
-%                mmol/day), stat (solver status) and v (flux vector)
+%                mmol/day), stat (solver status), v (flux vector) and, if requested,
+%                summary (table of the ATP-consuming reactions: reaction, organ, flux,
+%                ATP consumed in mmol/day and % of the total, largest first)
 %
 % REFERENCES:
 %    [1] Thiele et al. (2020) Mol Syst Biol. https://doi.org/10.15252/msb.20198982
@@ -40,6 +43,7 @@ p.addParameter('brainATP', 3500, @isnumeric);
 p.addParameter('heartATP', 1000, @isnumeric);
 p.addParameter('kJperATP', 64, @isnumeric);
 p.addParameter('timeLimit', 1800, @isnumeric);
+p.addParameter('summary', false, @islogical);
 p.parse(varargin{:});
 opt = p.Results;
 bmr = struct('kcal', NaN, 'atp', NaN, 'stat', 1, 'v', opt.v(:));
@@ -65,8 +69,18 @@ if isempty(opt.v)
     bmr.v = sol.v(1:numel(model.rxns));
 end
 
+% ATP consumed by each reaction: ATP used in the direction the reaction runs, in all organs
+% and compartments
 S = model.S(contains(model.mets, '_atp['), :);
 v = bmr.v;
-bmr.atp = full(sum([max(-S, 0), max(S, 0)] * [max(v, 0); max(-v, 0)]));
+perRxn = full(sum(max(-S, 0), 1))' .* max(v, 0) + full(sum(max(S, 0), 1))' .* max(-v, 0);
+bmr.atp = sum(perRxn);
 bmr.kcal = bmr.atp / 1000 * opt.kJperATP / 4.184;
+if opt.summary
+    k = find(perRxn > 0);
+    [~, o] = sort(perRxn(k), 'descend');
+    k = k(o);
+    bmr.summary = table(model.rxns(k), regexprep(model.rxns(k), '_.*$', ''), v(k), perRxn(k), 100 * perRxn(k) / bmr.atp, ...
+        'VariableNames', {'rxn', 'organ', 'flux', 'ATP', 'percent'});
+end
 end

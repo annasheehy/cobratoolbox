@@ -7,6 +7,8 @@ function model = setBrainCO2Export(model, ub)
 % of 20 uM (0.015 mmol/day), as HMDB lists no CSF concentration for CO2. The human brain
 % produces about 3 mol CO2/day (RQ about 1 [1]), which leaves across the blood-brain
 % barrier into capillary blood [2]. This function sets the upper bound of BBB_CO2[CSF]exp.
+% It is called by persWBM and setFastingConstraints until the model files carry the
+% corrected bound.
 %
 % USAGE:
 %

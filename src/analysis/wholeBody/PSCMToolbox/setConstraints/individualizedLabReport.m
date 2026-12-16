@@ -15,12 +15,12 @@ function [modelPersonalized, IndividualParametersNew] = individualizedLabReport(
 %
 %                              * .ID - subject identifier
 %                              * .sex - biological sex ('male' or 'female')
-%                              * .age - age in years
+%                              * .Age - age in years (an older .age field is also read)
 %                              * .bodyWeight - body weight in kg
 %                              * .Height - height in cm
 %                              * .Hematocrit - hematocrit as a fraction
 %                              * .HeartRate - heart rate in beats per minute
-%                              * .VO2 - oxygen consumption rate used for cardiac output estimation
+%                              * .VO2 - oxygen consumption rate in L/min, used by optionCardiacOutput 3
 %                              * .MConUrCreatinineMin - minimum urinary creatinine concentration (mg/dL)
 %                              * .MConUrCreatinineMax - maximum urinary creatinine concentration (mg/dL)
 %                              * .BloodVolume - estimated blood volume in ml (Nadler equation)
@@ -29,12 +29,19 @@ function [modelPersonalized, IndividualParametersNew] = individualizedLabReport(
 %                              * .CardiacOutput_Note - text describing how the cardiac output was derived
 %                              * .Feasible - cell array of feasibility messages after each personalisation step
 %                              * .BloodMetabolites - personalised blood metabolite concentration bounds
-%                              * .UrineMetabolites - personalised urine metabolite concentration bounds
+%                              * .UrineMetabolites - personalised urine metabolite concentration bounds (umol/mmol creatinine)
 %                              * .CerebrospinalFluid - personalised CSF metabolite concentration bounds
 %    InputData:              cell array with one row per measurement and columns
 %                            {parameter/metabolite name, unit, value}; the
 %                            metabolite compartment is indicated by a `[bc]`,
-%                            `[u]` or `[csf]` suffix on the name
+%                            `[u]` or `[csf]` suffix on the name. Parameter rows
+%                            read: 'sex' ('male' or 'female'), 'age' (years),
+%                            'weight' (kg), 'height' (cm), 'hematocrit' (percent
+%                            or fraction), 'heartrate' (beats/min), 'stroke
+%                            volume' (mL/beat), 'vo2' (L/min), and 'urine
+%                            creatinine' or 'creatinine' (urine creatinine in
+%                            mg/dL, mmol/L or umol/L). Urine metabolites may also
+%                            be given in umol/mmol creatinine
 %
 % OPTIONAL INPUT:
 %    optionCardiacOutput:    method used to estimate cardiac output (default 1):
@@ -42,9 +49,15 @@ function [modelPersonalized, IndividualParametersNew] = individualizedLabReport(
 %                              * 1 - CardiacOutput = HeartRate * StrokeVolume
 %                              * 2 - cardiac output set equal to blood volume
 %                              * 0 - polynomial estimate from body weight
-%                              * 3 - Fick principle from VO2
+%                              * 3 - Fick principle from VO2 (L/min)
 %                              * 4 - Fick principle with VO2 from body surface area
+%                              * 5 - Fick principle with VO2 = 7% of VO2max, estimated from age, sex and body weight
+%                              * 6 - StrokeVolume from age (Frick equation) * HeartRate
+%                              * 7 - StrokeVolume from age (Bridwell equation) * HeartRate
 %                              * -1 - skip adjustment of cardiac output
+%
+%                            Options 5-7 need the age. If a 'stroke volume'
+%                            row is given, CardiacOutput = HeartRate * StrokeVolume
 %
 % OUTPUTS:
 %    modelPersonalized:        whole-body metabolic model with personalised
@@ -61,7 +74,8 @@ if ~exist('optionCardiacOutput','var')
 end
 %% check units are all valid
 % Define valid units
-validUnits = {'mg/dL', 'g/dL', 'pg/mL', 'mmol/L', 'µmol/L', 'umol/L', 'ng/dL'};
+validUnits = {'mg/dL', 'g/dL', 'pg/mL', 'mmol/L', 'µmol/L', 'umol/L', 'ng/dL', ...
+    'µmol/mmol creatinine', 'umol/mmol creatinine', 'mmol/mol creatinine'}; % last three for urine only
 % Find indices of matching rows
 idx = find(contains(InputData(:, 1), {'[bc]', '[csf]', '[u]'}));
 % Extract rows with matching patterns
@@ -81,8 +95,7 @@ end
 if valid
     disp('All units are valid.');
 else
-    disp('Some metabolite units are not valid. Please provide concentration in either: "mg/dL", "g/dL", "pg/mL", "mmol/L", "µmol/L", or "ng/dL".')
-    return; % Exit if any unit is invalid
+    error('Some metabolite units are not valid. Please provide concentration in either: "mg/dL", "g/dL", "pg/mL", "mmol/L", "µmol/L", "umol/L" or "ng/dL" (urine also "umol/mmol creatinine").')
 end
 %% update individual parameters
 % ID
@@ -92,35 +105,40 @@ if ~isempty(find(ID))
     IndividualParameters.ID =ID;
 end
 
+% sex is changed only if given
 InputDataSex = ismember(lower(InputData(:,1)),'sex');
-G = InputData(InputDataSex,3);
-if strcmp('male',lower(G))
-    IndividualParameters.sex = 'male';
-else
-    IndividualParameters.sex = 'female';
+if any(InputDataSex)
+    G = lower(strtrim(char(InputData{find(InputDataSex,1),3})));
+    if ~ismember(G, {'male', 'female'})
+        error('Sex must be ''male'' or ''female'', not ''%s''.', G);
+    end
+    IndividualParameters.sex = G;
 end
 
-% Age
+% Age in years, stored in .Age (an older .age field is also read)
+if isfield(IndividualParameters, 'age')
+    IndividualParameters.Age = IndividualParameters.age;
+end
 Age = ismember(lower(InputData(:,1)),'age');
 updated = 0;
 if ~isempty(find(Age))
     A = InputData(Age,3);
     if ischar(A)
-        IndividualParameters.age =str2num(char(A{1})) ;
+        IndividualParameters.Age =str2num(char(A{1})) ;
     elseif iscell(A)
         try
-            IndividualParameters.age =str2num((A{1})) ;
+            IndividualParameters.Age =str2num((A{1})) ;
             updated = 1;
         end
         if updated ==0
             try
-                IndividualParameters.age =A{1} ;
+                IndividualParameters.Age =A{1} ;
                 updated = 1;
-                
+
             end
         end
     else
-        IndividualParameters.age =A{1} ;
+        IndividualParameters.Age =A{1} ;
     end
 end
 
@@ -147,24 +165,38 @@ if ~isempty(find(Weight))
 end
 
 % Hematocrit given as fraction in IndividualParameters but in percentage in
-% InputData
+% InputData (a value of 1 or less is read as a fraction)
 Hematocrit = ismember(lower(InputData(:,1)),'hematocrit');
 if ~isempty(find(Hematocrit))
-    He = InputData(Hematocrit,3);
-    IndividualParameters.Hematocrit = char(He{1})/100 ;
+    He = InputData{find(Hematocrit,1),3};
+    if ischar(He) || isstring(He)
+        He = str2double(He);
+    end
+    if He > 1
+        He = He/100;
+    end
+    IndividualParameters.Hematocrit = He;
 end
 
-% Creatinine given in mg/dL in InputData and in IndividualParameters
-Creatinine = ismember(lower(InputData(:,1)),'creatinine');
+% Urine creatinine, stored in mg/dL in IndividualParameters
+MWCreat = 113.1179; % g/mol, creatinine, as in physiologicalConstraintsHMDBbased
+Creatinine = ismember(lower(strtrim(InputData(:,1))),{'urine creatinine','creatinine'});
 if ~isempty(find(Creatinine))
-    Cr = InputData(Creatinine,3);
-    if ischar(Cr{1})
-    IndividualParameters.MConUrCreatinineMin =str2num(char(Cr{1})); % minimum
-    IndividualParameters.MConUrCreatinineMax =str2num(char(Cr{1})); % maximum
-    else 
-    IndividualParameters.MConUrCreatinineMin = Cr{1}; % minimum
-    IndividualParameters.MConUrCreatinineMax = Cr{1}; % maximum
+    Cr = InputData{find(Creatinine,1),3};
+    if ischar(Cr) || isstring(Cr)
+        Cr = str2double(Cr);
     end
+    switch lower(strtrim(char(InputData{find(Creatinine,1),2})))
+        case {'', 'mg/dl'}
+        case 'mmol/l'
+            Cr = Cr*MWCreat/10; % mmol/L to mg/dL
+        case {'umol/l', 'µmol/l'}
+            Cr = Cr*MWCreat/10^4; % umol/L to mg/dL
+        otherwise
+            error('Urine creatinine must be given in mg/dL, mmol/L or umol/L.');
+    end
+    IndividualParameters.MConUrCreatinineMin = Cr; % minimum
+    IndividualParameters.MConUrCreatinineMax = Cr; % maximum
 end
 
 % heart rate given in beats per min in InputData and in IndividualParameters
@@ -227,10 +259,15 @@ end
 StrokeVolume = ismember(lower(strtrim(InputData(:,1))), 'stroke volume');
 
 if optionCardiacOutput ~=-1 % skip adjustment of CO
+    % options 5-7 need the age
+    if optionCardiacOutput >= 5 && ~any(StrokeVolume) && (~isfield(IndividualParameters, 'Age') ...
+            || isempty(IndividualParameters.Age) || isnan(IndividualParameters.Age))
+        error('optionCardiacOutput %d needs the age in years (''age'' row in InputData).', optionCardiacOutput);
+    end
     if ~isempty(find(StrokeVolume))
         S = InputData(StrokeVolume,3);
-        if ischar(S) 
-            IndividualParameters.StrokeVolume =str2num(char(S{1})) ;
+        if ischar(S{1}) || isstring(S{1})
+            IndividualParameters.StrokeVolume = str2double(S{1});
         else
             IndividualParameters.StrokeVolume = S{1} ;
         end
@@ -281,12 +318,12 @@ if optionCardiacOutput ~=-1 % skip adjustment of CO
         % file:///Users/ines.thiele/Dropbox/work/Papers/SystemsPhysiology/schneider2013.pdf
         % for males: VO2max/kg = -0.42 A + 58, where A is age
         % for females: VO2max/kg = -0.35 A + 46, where A is age
-        % assuming that at low activity the vo2 is 25% of vo2max
+        % assuming that at rest the vo2 is 7% of vo2max
         % "At low exercise intensities (25% of maximal oxygen uptake (VO2max)), which in an average
         % healthy untrained young adult (VO2max per kg body mass = 42 ml kg?1min?1)
         % corresponds with level walking at 4?5 km h?1
         W = IndividualParameters.bodyWeight;
-        A = IndividualParameters.age;
+        A = IndividualParameters.Age;
         if strcmp(IndividualParameters.sex,'male')
             VO2max = (-0.42* A + 58)*W; %ml/min
         elseif strcmp(IndividualParameters.sex,'female')
@@ -300,14 +337,14 @@ if optionCardiacOutput ~=-1 % skip adjustment of CO
         % http://circ.ahajournals.org/content/circulationaha/14/2/250.full.pdf
         PP = 40; % pulse pressure
         DP = 80; % diatstolic blood pressure
-        IndividualParameters.StrokeVolume = 91.0 + 0.54 * PP - 0.57*DP-0.61 *IndividualParameters.age ;
+        IndividualParameters.StrokeVolume = 91.0 + 0.54 * PP - 0.57*DP-0.61 *IndividualParameters.Age ;
         IndividualParameters.CardiacOutput = IndividualParameters.HeartRate * IndividualParameters.StrokeVolume; % in ml/min = beats/min * ml/beat
     elseif  optionCardiacOutput == 7 %
         %estimation of stroke volume based on Bridwell
         % http://circ.ahajournals.org/content/circulationaha/14/2/250.full.pdf
         PP = 40; % pulse pressure
         DP = 80; % diatstolic blood pressure
-        IndividualParameters.StrokeVolume = 66.0 + 0.34 * PP - 0.11*DP-0.36 *IndividualParameters.age ;
+        IndividualParameters.StrokeVolume = 66.0 + 0.34 * PP - 0.11*DP-0.36 *IndividualParameters.Age ;
         IndividualParameters.CardiacOutput = IndividualParameters.HeartRate * IndividualParameters.StrokeVolume; % in ml/min = beats/min * ml/beat
         
     end
@@ -321,11 +358,12 @@ modelPersonalized = changeRxnBounds(modelPersonalized, 'Whole_body_objective_rxn
 modelPersonalized.osenseStr = 'max';
 modelPersonalized = changeObjective(modelPersonalized, 'Whole_body_objective_rxn');
 FBA = optimizeWBModel(modelPersonalized);
-if FBA.f == 1
+if abs(FBA.f - 1) < 1e-6
     IndividualParameters.Feasible{1, 1} = 'Feasible after personalising physiological parameters';
-else 
+else
     IndividualParameters.Feasible{1, 1} = 'Infeasible after personalising physiological parameters';
     disp('Infeasible after personalising physiological parameters, check constraints')
+    IndividualParametersNew = IndividualParameters;
     return;
 end
 %% Convert input data
@@ -360,12 +398,12 @@ if ~isempty(ContainsBC)
         met = regexprep(inputMet, '\[.*?\]', '');
         idx = find(strcmp(AllMolecularWeights.metIDs, met));
         MW = AllMolecularWeights.MW(idx);
-        if isempty(MW)|MW == 0|isnan(MW)
-            InputDataMetabolitesBC{i, 2} = 'MW unavailable in VMH database';
-        end
         if ~isempty(row)
             Conc = InputDataT.MetCon{row};
-            Name = inputMet;  
+            if ischar(Conc) || isstring(Conc)
+                Conc = str2double(Conc);
+            end
+            Name = inputMet;
             % CONVERT TO MICROMOLE PER LITER
             % Determine the unit
             unit = InputDataT.unit{row};
@@ -376,16 +414,20 @@ if ~isempty(ContainsBC)
                     Conc_umolL = Conc*10^4/MW; % Convert from mg/dL to µmol/L
                 case 'g/dL'
                     Conc_umolL = Conc*10^7/MW;  % Convert from g/dL to µmol/L
-                case 'pg/mL'  
-                    Conc_umolL = Conc/MW; % Convert from pg/mL to µmol/L
+                case 'pg/mL'
+                    Conc_umolL = Conc*10^-3/MW; % Convert from pg/mL to µmol/L
                 case 'mmol/L'
                     Conc_umolL = Conc*10^3; % Convert from mmol/L to µmol/L (direct conversion)
-                case 'ng/dL' 
-                    Conc_umolL = Conc*10^2/MW; % Convert from ng/dL to µmol/L
+                case 'ng/dL'
+                    Conc_umolL = Conc*10^-2/MW; % Convert from ng/dL to µmol/L
                 otherwise
                     error('Unknown unit: %s', unit);
             end
-   
+            % an empty, zero or NaN MW (not in the VMH database) or a non-numeric value fails here
+            if ~isscalar(Conc_umolL) || ~isfinite(Conc_umolL)
+                error('%s could not be converted to umol/L: check the value, and that its MW is in the VMH database.', inputMet);
+            end
+
             % Calculate the bounds
             MetConMin  = Conc_umolL * 0.8; % 80% for lower bound
             MetConMax  = Conc_umolL * 1.2; % 120% for upper bound
@@ -417,11 +459,12 @@ if ~isempty(ContainsBC)
         modelPersonalized.osenseStr = 'max';
         modelPersonalized = changeObjective(modelPersonalized, 'Whole_body_objective_rxn');
         FBA = optimizeWBModel(modelPersonalized);
-        if FBA.f == 1
+        if abs(FBA.f - 1) < 1e-6
             IndividualParameters.Feasible{2, 1} = 'Feasible after personalising blood metabolome';
-         else 
-            IndividualParameters.Feasible{4, 1} = 'Infeasible after personalising blood metabolome';
+         else
+            IndividualParameters.Feasible{2, 1} = 'Infeasible after personalising blood metabolome';
             disp('Infeasible after personalising blood metabolome, check constraints')
+            IndividualParametersNew = IndividualParameters;
             return;
         end
         InputDataMetabolitesBC = [{'met', 'lb', 'ub'}; InputDataMetabolitesBC];
@@ -434,19 +477,25 @@ ContainsU = find(contains(InputDataT.parameter, '[u]'));
 Umet = InputDataT.parameter(ContainsU);
 InputDataMetabolitesU = cell(size(Umet, 1),3);
 if ~isempty(ContainsU)
+    % physiologicalConstraintsHMDBbased reads urine values per mmol creatinine and
+    % multiplies them by the urine creatinine (mg/dL -> mmol/L, as there), so
+    % values per litre are divided by it
+    urCreatMin = IndividualParameters.MConUrCreatinineMin*10/MWCreat;
+    urCreatMax = IndividualParameters.MConUrCreatinineMax*10/MWCreat;
     for i= 1:size(Umet,1)
         inputMet = Umet{i};
         row = ismember(InputDataT.parameter,inputMet);
         met = regexprep(inputMet, '\[.*?\]', '');
         idx = find(strcmp(AllMolecularWeights.metIDs, met));
         MW = AllMolecularWeights.MW(idx);
-        if isempty(MW)|MW == 0|isnan(MW)
-            InputDataMetabolitesU{i, 2} = 'MW unavailable in VMH database';
-        end
         if ~isempty(row)
             Conc = InputDataT.MetCon{row};
+            if ischar(Conc) || isstring(Conc)
+                Conc = str2double(Conc);
+            end
             Name = inputMet;
             unit = InputDataT.unit{row};
+            perCreatinine = false;
             switch unit
                 case {'µmol/L', 'umol/L'}
                     Conc_umolL = Conc; % Already in µmol/L, no conversion needed
@@ -454,19 +503,31 @@ if ~isempty(ContainsU)
                     Conc_umolL = Conc * 10^4 / MW; % Convert from mg/dL to µmol/L
                 case 'g/dL'
                     Conc_umolL = Conc * 10^7 / MW;  % Convert from g/dL to µmol/L
-                case 'pg/mL'  
-                    Conc_umolL = Conc / MW; % Convert from pg/mL to µmol/L
+                case 'pg/mL'
+                    Conc_umolL = Conc * 10^-3 / MW; % Convert from pg/mL to µmol/L
                 case 'mmol/L'
                     Conc_umolL = Conc * 10^3; % Convert from mmol/L to µmol/L (direct conversion)
-                case 'ng/dL' 
-                    Conc_umolL = Conc * 10^2 / MW; % Convert from ng/dL to µmol/L
+                case 'ng/dL'
+                    Conc_umolL = Conc * 10^-2 / MW; % Convert from ng/dL to µmol/L
+                case {'µmol/mmol creatinine', 'umol/mmol creatinine', 'mmol/mol creatinine'}
+                    Conc_umolL = Conc; % already per mmol creatinine, no conversion needed
+                    perCreatinine = true;
                 otherwise
                     error('Unknown unit: %s', unit);
             end
-            % CONVERT TO MICROMOLE PER LITER
-            MetConMin  = Conc*10*(1/MW)*1000*0.8;
-            MetConMax = Conc*10*(1/MW)*1000*1.2;
-            
+            % an empty, zero or NaN MW (not in the VMH database) or a non-numeric value fails here
+            if ~isscalar(Conc_umolL) || ~isfinite(Conc_umolL)
+                error('%s could not be converted to umol/L: check the value, and that its MW is in the VMH database.', inputMet);
+            end
+            % bounds in umol/mmol creatinine
+            if perCreatinine
+                MetConMin = Conc_umolL*0.8;
+                MetConMax = Conc_umolL*1.2;
+            else
+                MetConMin = Conc_umolL*0.8/urCreatMin;
+                MetConMax = Conc_umolL*1.2/urCreatMax;
+            end
+
             InputDataMetabolitesU(i, :) = {Name,  MetConMin,  MetConMax};
             clear Name MetConMin MinCon MetConMax MaxCon
         else
@@ -491,11 +552,12 @@ if ~isempty(ContainsU)
         modelPersonalized.osenseStr = 'max';
         modelPersonalized = changeObjective(modelPersonalized, 'Whole_body_objective_rxn');
         FBA = optimizeWBModel(modelPersonalized);
-        if FBA.f == 1
+        if abs(FBA.f - 1) < 1e-6
             IndividualParameters.Feasible{3, 1} = 'Feasible after personalising urinary metabolome';
-        else 
-            IndividualParameters.Feasible{4, 1} = 'Infeasible after personalising urinary metabolome';
+        else
+            IndividualParameters.Feasible{3, 1} = 'Infeasible after personalising urinary metabolome';
             disp('Infeasible after personalising urinary metabolome, check constraints')
+            IndividualParametersNew = IndividualParameters;
             return;
         end
         InputDataMetabolitesU = [{'met', 'lb', 'ub'}; InputDataMetabolitesU];
@@ -514,11 +576,11 @@ if ~isempty(ContainsCSF)
          met = regexprep(inputMet, '\[.*?\]', '');
          idx = find(strcmp(AllMolecularWeights.metIDs, met));
          MW = AllMolecularWeights.MW(idx);
-        if isempty(MW)|MW == 0|isnan(MW)
-            InputDataMetabolitesCSF{i, 2} = 'MW unavailable in VMH database';
-        end
         if ~isempty(row)
             Conc = InputDataT.MetCon{row};
+            if ischar(Conc) || isstring(Conc)
+                Conc = str2double(Conc);
+            end
             Name = inputMet;
             unit = InputDataT.unit{row};
             switch unit
@@ -528,22 +590,21 @@ if ~isempty(ContainsCSF)
                     Conc_umolL = Conc * 10^4 / MW; % Convert from mg/dL to µmol/L
                 case 'g/dL'
                     Conc_umolL = Conc * 10^7 / MW;  % Convert from g/dL to µmol/L
-                case 'pg/mL'  
-                    Conc_umolL = Conc / MW; % Convert from pg/mL to µmol/L
+                case 'pg/mL'
+                    Conc_umolL = Conc * 10^-3 / MW; % Convert from pg/mL to µmol/L
                 case 'mmol/L'
                     Conc_umolL = Conc * 10^3; % Convert from mmol/L to µmol/L (direct conversion)
-                case 'ng/dL' 
-                    Conc_umolL = Conc * 10^2 / MW; % Convert from ng/dL to µmol/L
+                case 'ng/dL'
+                    Conc_umolL = Conc * 10^-2 / MW; % Convert from ng/dL to µmol/L
                 otherwise
                     error('Unknown unit: %s', unit);
             end
-            % CONVERT TO MICROMOLE PER LITER
-            MetConMin  = Conc*10*(1/MW)*1000*0.8;
-            MetConMax = Conc*10*(1/MW)*1000*1.2;
-            
-            Name = inputMet;
-            MetConMin  = Conc*10*(1/MW)*1000*0.8;
-            MetConMax = Conc*10*(1/MW)*1000*1.2;
+            % an empty, zero or NaN MW (not in the VMH database) or a non-numeric value fails here
+            if ~isscalar(Conc_umolL) || ~isfinite(Conc_umolL)
+                error('%s could not be converted to umol/L: check the value, and that its MW is in the VMH database.', inputMet);
+            end
+            MetConMin  = Conc_umolL * 0.8; % 80% for lower bound
+            MetConMax  = Conc_umolL * 1.2; % 120% for upper bound
             InputDataMetabolitesCSF(i, :) = {Name,  MetConMin,  MetConMax};
             clear Name MetConMin MinCon MetConMax MaxCon
         else
@@ -569,11 +630,12 @@ if ~isempty(ContainsCSF)
         modelPersonalized.osenseStr = 'max';
         modelPersonalized = changeObjective(modelPersonalized, 'Whole_body_objective_rxn');
         FBA = optimizeWBModel(modelPersonalized);
-        if FBA.f == 1
+        if abs(FBA.f - 1) < 1e-6
             IndividualParameters.Feasible{4, 1} = 'Feasible after personalising csf metabolome';
-        else 
+        else
             IndividualParameters.Feasible{4, 1} = 'Infeasible after personalising csf metabolome';
             disp('Infeasible after personalising csf metabolome, check constraints')
+            IndividualParametersNew = IndividualParameters;
             return;
         end
         InputDataMetabolitesCSF = [{'met', 'lb', 'ub'}; InputDataMetabolitesCSF];
